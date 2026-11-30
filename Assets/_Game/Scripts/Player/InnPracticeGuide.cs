@@ -9,21 +9,25 @@ namespace FengChenInn
     public sealed class InnPracticeGuide : IDisposable
     {
         public const int StepCount = 8;
+        private const int RequiredHeavySteps = 4;
         public int StepIndex { get; private set; }
         public bool Active { get; private set; }
         public bool Complete => StepIndex >= StepCount;
         public string Progress => $"实操 {Mathf.Min(StepIndex + 1, StepCount)} / {StepCount}";
         private PrototypeFighter fighter;
+        private CombatActor actor;
         private Camera view;
         private Vector3 lastPosition, lastViewForward;
         private float distance, lookAngle, guardTime;
         private bool actionExecuted;
         private int heavySteps;
+        private CombatAttack finalTutorialHeavy;
 
         public void Begin(PrototypeFighter player, Camera camera)
         {
             Dispose();
             fighter = player;
+            actor = fighter.GetComponent<CombatActor>();
             view = camera;
             StepIndex = 0;
             Active = true;
@@ -36,7 +40,7 @@ namespace FengChenInn
             0 => "WASD  移动并转身 · 实际走出一小段距离",
             1 => "移动鼠标  转动视角 · 看一眼四周",
             2 => "鼠标左键  轻击一次 · 等剑势收回",
-            3 => fighter.useSequentialHeavy ? $"鼠标右键  每按一次重击一式（{heavySteps}/4）· 可穿插左键轻击"
+            3 => fighter.useSequentialHeavy ? $"鼠标右键  每按一次重击一式（{heavySteps}/{RequiredHeavySteps}）· 可穿插左键轻击"
                 : "鼠标右键  完整四式重击一次 · 等连招结束",
             4 => "按住 Q  格挡片刻 · 面向来招",
             5 => "Shift  闪避一次 · 消耗体力",
@@ -57,8 +61,11 @@ namespace FengChenInn
             lastPosition = position;
             lastViewForward = forward;
             if (StepIndex == 4) guardTime = fighter.IsGuarding ? guardTime + dt : 0f;
-            bool settled = fighter.State == PrototypeFighter.ActionState.Ready && fighter.IsGrounded
-                && (fighter.GetComponent<CombatActor>() == null || !fighter.GetComponent<CombatActor>().IsAttacking);
+            // A buffered follow-up can start in the same frame that this heavy ends.
+            bool settled = finalTutorialHeavy != null
+                ? actor == null || actor.CurrentAttack != finalTutorialHeavy
+                : fighter.State == PrototypeFighter.ActionState.Ready && fighter.IsGrounded
+                    && (actor == null || !actor.IsAttacking);
             bool done = StepIndex == 0 ? distance >= 1.2f : StepIndex == 1 ? lookAngle >= 18f
                 : StepIndex == 4 ? guardTime >= .4f : actionExecuted && settled;
             if (!done) return;
@@ -75,12 +82,14 @@ namespace FengChenInn
                 5 => CombatMotion.Dodge, 6 => CombatMotion.JumpStart, 7 => CombatMotion.Skill,
                 _ => CombatMotion.Idle
             };
-            if (StepIndex >= 2 && action == expected)
+            if (StepIndex < 2 || action != expected || actionExecuted) return;
+            if (StepIndex == 3 && fighter.useSequentialHeavy)
             {
-                if (StepIndex == 3 && fighter.useSequentialHeavy)
-                { heavySteps = fighter.LastHeavyStep; actionExecuted = heavySteps >= 4; }
-                else actionExecuted = true;
+                heavySteps = fighter.LastHeavyStep;
+                if (heavySteps < RequiredHeavySteps) return;
+                finalTutorialHeavy = actor.CurrentAttack;
             }
+            actionExecuted = true;
         }
 
         private void ResetStep()
@@ -88,6 +97,7 @@ namespace FengChenInn
             distance = lookAngle = guardTime = 0f;
             actionExecuted = false;
             heavySteps = 0;
+            finalTutorialHeavy = null;
             lastPosition = fighter != null ? fighter.transform.position : Vector3.zero;
             lastViewForward = view != null ? view.transform.forward : Vector3.forward;
         }

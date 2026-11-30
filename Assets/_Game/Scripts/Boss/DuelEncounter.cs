@@ -124,7 +124,7 @@ namespace FengChenInn
         {
             public CombatActor actor;
             public float verticalSpeed, stalledFor;
-            public bool entered;
+            public bool entered, enteredAtCheckpoint;
         }
         sealed class BattleCheckpointActor
         {
@@ -422,11 +422,13 @@ namespace FengChenInn
             PlayerActor.CancelAttack();
             PlayerActor.SetStorySurvivalFloor(0);
             PlayerActor.RestoreHealthToFull();
-            foreach (var actor in enemies)
+            for (int i = 0; i < rescueEntries.Count; i++)
             {
-                if (actor == null) continue;
-                actor.SetStorySurvivalFloor(0);
-                actor.GetComponent<EnemyCombatAI>()?.SetExclusiveStoryTarget(null);
+                var entry = rescueEntries[i];
+                if (entry.actor == null) continue;
+                entry.actor.SetStorySurvivalFloor(0);
+                if (entry.entered)
+                    AssignRescueTarget(entry.actor.GetComponent<EnemyCombatAI>(), i, coverOnly: false);
             }
             SetRescueAllyProtection(true);
             PlayerActor.ControlLocked = false;
@@ -440,25 +442,50 @@ namespace FengChenInn
             : new Vector3(eliteArrivalPosition.x, eliteArrivalPosition.y, float.IsNaN(entranceZ) ? -4.96f : entranceZ);
         Vector3 FrontDoorInward => eliteArrivalPosition.z >= FrontDoorPosition.z ? Vector3.forward : Vector3.back;
 
-        void StartRescueEntrance()
+        void AssignRescueTarget(EnemyCombatAI brain, int entryIndex, bool coverOnly)
+        {
+            // Alternate the first five arrivals so both allies draw attention
+            // while the queue is still entering, with three assigned to the player.
+            bool pursuesPlayer = !coverOnly && entryIndex < 5 && entryIndex % 2 == 0;
+            brain.SetEncounterTarget(pursuesPlayer ? PlayerActor : EliteActor, coverOnly);
+        }
+
+        void StartRescueEntrance(bool restoreCheckpoint = false)
         {
             RescueEnteredCount = 0;
-            RescueEntranceInProgress = rescueEntries.Count > 0;
-            float wait = 0f;
-            if (entranceDoors != null)
+            for (int i = 0; i < rescueEntries.Count; i++)
             {
-                entranceDoors.OpenRequested = true;
-                wait = Mathf.Clamp(entranceDoors.openAngle / Mathf.Max(10f, entranceDoors.rotationSpeed) + .15f, .2f, 3f);
-            }
-            rescueEntryMoveAt = Time.time + wait;
-            foreach (var entry in rescueEntries)
-            {
+                var entry = rescueEntries[i];
                 entry.entered = false;
                 entry.verticalSpeed = entry.stalledFor = 0f;
+                if (restoreCheckpoint && entry.enteredAtCheckpoint)
+                {
+                    ActivateRescueEntry(entry, i, coverOnly: false);
+                    continue;
+                }
                 entry.actor.ControlLocked = true;
                 entry.actor.Invulnerable = true;
                 entry.actor.GetComponent<EnemyCombatAI>()?.SetCombatEnabled(false);
             }
+            RescueEntranceInProgress = RescueEnteredCount < rescueEntries.Count;
+            float wait = 0f;
+            if (entranceDoors != null)
+            {
+                entranceDoors.OpenRequested = RescueEntranceInProgress;
+                wait = Mathf.Clamp(entranceDoors.openAngle / Mathf.Max(10f, entranceDoors.rotationSpeed) + .15f, .2f, 3f);
+            }
+            rescueEntryMoveAt = Time.time + wait;
+        }
+
+        void ActivateRescueEntry(RescueEntry entry, int index, bool coverOnly)
+        {
+            entry.entered = true;
+            RescueEnteredCount++;
+            entry.actor.Invulnerable = false;
+            entry.actor.ControlLocked = false;
+            var brain = entry.actor.GetComponent<EnemyCombatAI>();
+            brain.SetCombatEnabled(true);
+            AssignRescueTarget(brain, index, coverOnly);
         }
 
         void UpdateRescueEntrance(float dt)
@@ -474,16 +501,14 @@ namespace FengChenInn
                 var motor = actor.GetComponent<CharacterController>();
                 if (Time.time < rescueEntryMoveAt + i * .18f) continue;
                 float insideDistance = Vector3.Dot(actor.transform.position - door, inward);
-                if (insideDistance >= 2.2f)
+                // Fighters can block the staging point. Once the whole capsule is
+                // clear of the threshold, let normal combat movement take over.
+                bool stalledInside = entry.stalledFor >= .5f && motor != null && motor.enabled
+                    && motor.isGrounded && insideDistance >= .65f + motor.radius
+                        * Mathf.Max(Mathf.Abs(actor.transform.lossyScale.x), Mathf.Abs(actor.transform.lossyScale.z));
+                if (insideDistance >= 2.2f || stalledInside)
                 {
-                    entry.entered = true;
-                    RescueEnteredCount++;
-                    actor.Invulnerable = false;
-                    actor.ControlLocked = false;
-                    var brain = actor.GetComponent<EnemyCombatAI>();
-                    brain.SetCombatEnabled(true);
-                    brain.PreferOpeningTarget(EliteActor);
-                    if (RescueCoverActive) brain.SetExclusiveStoryTarget(EliteActor);
+                    ActivateRescueEntry(entry, i, RescueCoverActive);
                     continue;
                 }
                 if (motor == null || !motor.enabled) continue;
@@ -494,9 +519,10 @@ namespace FengChenInn
                 entry.verticalSpeed = Mathf.Max(-12f, entry.verticalSpeed - 22f * dt);
                 Vector3 before = actor.transform.position;
                 motor.Move(direction * (reinforcementEntranceSpeed * dt) + Vector3.up * (entry.verticalSpeed * dt));
-                float moved = Vector3.ProjectOnPlane(actor.transform.position - before, Vector3.up).magnitude;
+                Vector3 travel = actor.transform.position - before;
+                float moved = Vector3.ProjectOnPlane(travel, Vector3.up).magnitude;
                 actor.Animation?.SetLocomotion(moved / Mathf.Max(.001f, dt), false);
-                entry.stalledFor = moved < .1f * dt ? entry.stalledFor + dt : 0f;
+                entry.stalledFor = Vector3.Dot(travel, inward) < .1f * dt ? entry.stalledFor + dt : 0f;
                 // A player standing in the doorway must never be bypassed by teleporting.
                 if (entry.stalledFor > 2f) Show("来兵正在入门，请留出门口通道");
             }
@@ -516,7 +542,12 @@ namespace FengChenInn
             checkpoint.Clear();
             Capture(PlayerActor);
             foreach (var enemy in enemies) Capture(enemy);
-            if (stage == EncounterStage.Rescue) Capture(EliteActor);
+            if (stage == EncounterStage.Rescue)
+            {
+                Capture(EliteActor);
+                foreach (var entry in rescueEntries)
+                    entry.enteredAtCheckpoint = entry.entered;
+            }
 
             void Capture(CombatActor actor)
             {
@@ -576,18 +607,14 @@ namespace FengChenInn
                 actor.ControlLocked = false;
                 if (actor.Team == CombatTeam.Enemy) enemies.Add(actor);
                 var brain = actor.GetComponent<EnemyCombatAI>();
-                if (brain != null)
-                {
+                if (brain != null && (RetryStage != EncounterStage.Rescue || actor.Team != CombatTeam.Enemy))
                     brain.SetCombatEnabled(true);
-                    if (RetryStage == EncounterStage.Rescue && actor.Team == CombatTeam.Enemy)
-                        brain.PreferOpeningTarget(EliteActor);
-                }
                 if (actor.Animation != null && actor.Animation.Ready && actor.Animation.HasMotion(CombatMotion.Idle))
                     actor.Animation.Play(CombatMotion.Idle, .1f);
             }
             Feedback = "";
             feedbackUntil = 0f;
-            if (RetryStage == EncounterStage.Rescue) StartRescueEntrance();
+            if (RetryStage == EncounterStage.Rescue) StartRescueEntrance(restoreCheckpoint: true);
             SetStage(RetryStage);
             return true;
         }

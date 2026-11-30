@@ -29,7 +29,8 @@ namespace FengChenInn
         float cooldown, verticalVelocity, retargetClock;
         bool groundedFromGravity;
         int nextAttack;
-        CombatActor openingTarget;
+        CombatActor preferredTarget;
+        bool keepPreferredTargetAfterAttack;
         CombatActor exclusiveStoryTarget;
         CombatActor retaliationTarget;
         float retaliateUntil;
@@ -56,7 +57,7 @@ namespace FengChenInn
             if (damage <= 0 || !CombatEnabled || !CanRetaliateAgainst(source)) return;
             ReleaseAttackTurn();
             ResetSpaceYield();
-            openingTarget = null;
+            if (!keepPreferredTargetAfterAttack || preferredTarget != source) preferredTarget = null;
             retaliationTarget = Target = source;
             retaliateUntil = Time.time + retaliationDuration;
             retargetClock = retaliationDuration;
@@ -79,7 +80,7 @@ namespace FengChenInn
             CombatEnabled = value;
             exclusiveStoryTarget = null;
             Target = null;
-            openingTarget = null;
+            preferredTarget = null;
             retaliationTarget = null;
             retaliateUntil = 0f;
             ResetSpaceYield();
@@ -93,7 +94,7 @@ namespace FengChenInn
         {
             ReleaseAttackTurn();
             Target = null;
-            openingTarget = null;
+            preferredTarget = null;
             retaliationTarget = null;
             retaliateUntil = 0f;
             ResetSpaceYield();
@@ -103,18 +104,23 @@ namespace FengChenInn
 
         public void PreferOpeningTarget(CombatActor actor)
         {
-            openingTarget = actor != null && Actor.IsHostileTo(actor) && !actor.IsDefeated ? actor : null;
-            Target = openingTarget;
+            preferredTarget = actor != null && Actor.IsHostileTo(actor) && !actor.IsDefeated ? actor : null;
+            keepPreferredTargetAfterAttack = false;
+            Target = preferredTarget;
             retargetClock = .75f;
         }
 
-        public void SetExclusiveStoryTarget(CombatActor actor)
+        public void SetEncounterTarget(CombatActor target, bool exclusive)
         {
-            exclusiveStoryTarget = actor;
+            exclusiveStoryTarget = exclusive ? target : null;
             retaliationTarget = null;
-            openingTarget = actor;
-            Target = actor;
+            retaliateUntil = 0f;
+            preferredTarget = target;
+            keepPreferredTargetAfterAttack = true;
             retargetClock = 0f;
+            ResetSpaceYield();
+            // Cover can end during a windup. Keep its target for that attack.
+            if (!Actor.IsAttacking) Target = target;
         }
 
         public void ResetBrain()
@@ -163,14 +169,14 @@ namespace FengChenInn
             }
             cooldown = Mathf.Max(0f, cooldown - dt);
             retargetClock -= dt;
-            if (openingTarget != null && (!openingTarget.isActiveAndEnabled || openingTarget.IsDefeated || !Actor.IsHostileTo(openingTarget)))
-                openingTarget = null;
+            if (preferredTarget != null && !CombatTargeting.IsValid(Actor, preferredTarget))
+                preferredTarget = null;
             if (retaliationTarget != null && (Time.time >= retaliateUntil || !CanRetaliateAgainst(retaliationTarget)))
                 retaliationTarget = null;
             if (exclusiveStoryTarget != null)
-                Target = exclusiveStoryTarget.isActiveAndEnabled && !exclusiveStoryTarget.IsDefeated ? exclusiveStoryTarget : null;
+                Target = CombatTargeting.IsValid(Actor, exclusiveStoryTarget) ? exclusiveStoryTarget : null;
             else if (retaliationTarget != null) Target = retaliationTarget;
-            else if (openingTarget != null) Target = openingTarget;
+            else if (preferredTarget != null) Target = preferredTarget;
             else if (Target == null || !Target.isActiveAndEnabled || Target.IsDefeated || !Actor.IsHostileTo(Target) || retargetClock <= 0f)
             { SelectTarget(); retargetClock = .75f; }
             if (Target == null) { State = Behaviour.Waiting; SetLocomotion(0f); return; }
@@ -203,7 +209,7 @@ namespace FengChenInn
                         ClaimAttackTurn();
                         nextAttack++;
                         spaceAttempted = false;
-                        openingTarget = null;
+                        if (!keepPreferredTargetAfterAttack) preferredTarget = null;
                     }
                     else cooldown = .5f;
                 }
